@@ -1,3 +1,4 @@
+
 name: Install NUVORA ZIP and Build APK
 
 on:
@@ -18,6 +19,7 @@ jobs:
   install-and-build:
     runs-on: ubuntu-latest
     timeout-minutes: 90
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -40,10 +42,11 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -A -- . ':!NUVORA-KOTLIN-2.4.20-FIXED.zip' ':!.github/workflows/**'
+
           if ! git diff --cached --quiet; then
             git commit -m "Install NUVORA source from uploaded ZIP"
             git pull --rebase origin main
-git push origin HEAD:main
+            git push origin HEAD:main
           else
             echo "No source changes to commit."
           fi
@@ -108,17 +111,21 @@ git push origin HEAD:main
           mkdir -p release-apk
           arm32=false
           arm64=false
+
           while IFS= read -r -d '' apk; do
             entries="$(unzip -Z1 "$apk")"
+
             if grep -q '^lib/armeabi-v7a/' <<< "$entries"; then
               cp "$apk" "release-apk/NUVORA-${GITHUB_RUN_NUMBER}-armeabi-v7a.apk"
               arm32=true
             fi
+
             if grep -q '^lib/arm64-v8a/' <<< "$entries"; then
               cp "$apk" "release-apk/NUVORA-${GITHUB_RUN_NUMBER}-arm64-v8a.apk"
               arm64=true
             fi
           done < <(find android/app/build/outputs/apk/release -type f -name '*.apk' -print0)
+
           test "$arm32" = true || { echo 'ARM32 APK not found'; exit 1; }
           test "$arm64" = true || { echo 'ARM64 APK not found'; exit 1; }
           (cd release-apk && sha256sum *.apk > SHA256SUMS.txt)
@@ -129,9 +136,11 @@ git push origin HEAD:main
         run: |
           git tag -f latest "$GITHUB_SHA"
           git push origin refs/tags/latest --force
+
           if gh release view latest >/dev/null 2>&1; then
             gh release edit latest --title "NUVORA - Latest Android Build" --notes "Latest NUVORA build: ${GITHUB_RUN_NUMBER}."
           else
             gh release create latest --title "NUVORA - Latest Android Build" --notes "Latest NUVORA build: ${GITHUB_RUN_NUMBER}." --latest
           fi
+
           gh release upload latest release-apk/*.apk --clobber
