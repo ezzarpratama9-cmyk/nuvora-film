@@ -3,8 +3,10 @@ name: Install NUVORA ZIP and Build APK
 
 on:
   push:
-    branches: [main]
+    branches:
+      - main
     paths:
+      - '.github/workflows/upload-zip-build.yml'
       - 'NUVORA-KOTLIN-2.4.20-FIXED.zip'
   workflow_dispatch:
 
@@ -26,29 +28,31 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Extract ZIP into repository root
+      - name: Extract ZIP
         run: |
           set -euo pipefail
           ZIP_FILE="NUVORA-KOTLIN-2.4.20-FIXED.zip"
           test -s "$ZIP_FILE"
+
           mkdir -p "$RUNNER_TEMP/nuvora-zip"
           unzip -q "$ZIP_FILE" -d "$RUNNER_TEMP/nuvora-zip"
+
           SOURCE_DIR="$RUNNER_TEMP/nuvora-zip/nuvora_src"
           test -f "$SOURCE_DIR/package.json"
-          rsync -a "$SOURCE_DIR/" ./
 
-      - name: Save extracted source files to GitHub
+          rsync -a --exclude='.github/workflows/**' "$SOURCE_DIR/" ./
+
+      - name: Save extracted source
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
           git add -A -- . ':!NUVORA-KOTLIN-2.4.20-FIXED.zip' ':!.github/workflows/**'
 
           if ! git diff --cached --quiet; then
-            git commit -m "Install NUVORA source from uploaded ZIP"
+            git commit -m "Install NUVORA source from ZIP"
             git pull --rebase origin main
             git push origin HEAD:main
-          else
-            echo "No source changes to commit."
           fi
 
       - name: Set up Node.js
@@ -69,15 +73,13 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Prepare Android signing key
+      - name: Prepare signing key
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
         run: |
           set -euo pipefail
-          if [ -z "$ANDROID_KEYSTORE_BASE64" ]; then
-            echo "::error::Missing ANDROID_KEYSTORE_BASE64 secret."
-            exit 1
-          fi
+          test -n "$ANDROID_KEYSTORE_BASE64"
+
           mkdir -p android-signing
           echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > android-signing/nuvora-upload.jks
           test -s android-signing/nuvora-upload.jks
@@ -104,11 +106,11 @@ jobs:
           chmod +x ./gradlew
           ./gradlew :app:assembleRelease --no-daemon
 
-      - name: Validate and collect ARM APKs
-        shell: bash
+      - name: Collect ARM APKs
         run: |
           set -euo pipefail
           mkdir -p release-apk
+
           arm32=false
           arm64=false
 
@@ -126,21 +128,25 @@ jobs:
             fi
           done < <(find android/app/build/outputs/apk/release -type f -name '*.apk' -print0)
 
-          test "$arm32" = true || { echo 'ARM32 APK not found'; exit 1; }
-          test "$arm64" = true || { echo 'ARM64 APK not found'; exit 1; }
+          test "$arm32" = true
+          test "$arm64" = true
+
           (cd release-apk && sha256sum *.apk > SHA256SUMS.txt)
 
-      - name: Publish latest APK release
+      - name: Upload APK artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: NUVORA-APK-${{ github.run_number }}
+          path: release-apk/*
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          git tag -f latest "$GITHUB_SHA"
-          git push origin refs/tags/latest --force
+          TAG="build-${GITHUB_RUN_NUMBER}"
 
-          if gh release view latest >/dev/null 2>&1; then
-            gh release edit latest --title "NUVORA - Latest Android Build" --notes "Latest NUVORA build: ${GITHUB_RUN_NUMBER}."
-          else
-            gh release create latest --title "NUVORA - Latest Android Build" --notes "Latest NUVORA build: ${GITHUB_RUN_NUMBER}." --latest
-          fi
-
-          gh release upload latest release-apk/*.apk --clobber
+          gh release create "$TAG" release-apk/*.apk \
+            --title "NUVORA Build ${GITHUB_RUN_NUMBER}" \
+            --notes "NUVORA Android APK build."
